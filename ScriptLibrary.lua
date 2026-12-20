@@ -1,16 +1,22 @@
 --[[
-    Apple UI Library
-    Rayfield-compatible API with an Apple / iPadOS look.
+    ========================================================
+    مكتبة Apple UI  —  الإصدار 2.0
+    واجهة بنفس أسلوب Rayfield لكن بشكل Apple / iPadOS
 
-    Usage:
+    الاستخدام:
         local Rayfield = loadstring(game:HttpGet("RAW_URL_OF_THIS_FILE"))()
         local Window = Rayfield:CreateWindow({ Name = "My Hub", Theme = "Ocean" })
-        local Tab = Window:CreateTab("Main")
+        local Tab = Window:CreateTab("الرئيسية", "🏠")   -- الأيقونة اختيارية
         Tab:CreateButton({ Name = "Hello", Callback = function() print("hi") end })
+        Rayfield:Notify({ Title = "تم", Content = "شغال", Type = "Success" })
+    ========================================================
 ]]
 
 local req = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or (krnl and krnl.request) or request
 
+--==================================================================--
+-- [1] الخدمات والمتغيرات الأساسية
+--==================================================================--
 local Players          = game:GetService("Players")
 local TweenService     = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
@@ -23,16 +29,17 @@ while not LocalPlayer do
     LocalPlayer = Players.LocalPlayer
 end
 
+-- إذا في نسخة قديمة من المكتبة شغالة، نحذفها قبل ما نسوي الجديدة
 local genv = (type(getgenv) == "function" and getgenv()) or _G
 if type(genv.__AppleUILib) == "table" and type(genv.__AppleUILib.Destroy) == "function" then
     pcall(function() genv.__AppleUILib:Destroy() end)
 end
 
-local Library = { Flags = {}, Version = "1.0.0", Request = req }
+local Library = { Flags = {}, Version = "2.0.0", Request = req }
 local windows = {}
 
 --==================================================================--
--- Constants
+-- [2] الثوابت
 --==================================================================--
 local GREEN  = Color3.fromRGB(48, 209, 88)
 local RED    = Color3.fromRGB(255, 69, 58)
@@ -43,10 +50,12 @@ local BADGES = {
     Color3.fromRGB(10, 132, 255), Color3.fromRGB(175, 82, 222), Color3.fromRGB(255, 45, 85),
     Color3.fromRGB(90, 200, 250), Color3.fromRGB(88, 86, 214),
 }
+-- أيقونات افتراضية للتبويبات اللي أسماءها عربية وما انحدد لها أيقونة
+local DEFAULT_ICONS = { "🏠", "🔧", "🎮", "⭐", "📦", "🎨", "🔥", "🛡", "🎯", "💎" }
 local TOPH = 40
 
 --==================================================================--
--- Themes
+-- [3] الثيمات
 --==================================================================--
 local function C(r, g, b) return Color3.fromRGB(r, g, b) end
 
@@ -68,11 +77,13 @@ for k, v in pairs(THEMES.Default) do Theme[k] = v end
 
 local bindings, hooks = {}, {}
 
+-- ربط خاصية (لون) بدور من الثيم، تتحدث تلقائياً عند تغيير الثيم
 local function bind(inst, prop, role)
     bindings[#bindings + 1] = { inst = inst, prop = prop, role = role }
     inst[prop] = Theme[role]
 end
 
+-- تسجيل دالة تُنفذ كل ما تغير الثيم
 local function onTheme(inst, fn)
     hooks[#hooks + 1] = { inst = inst, fn = fn }
 end
@@ -96,6 +107,18 @@ local function applyTheme()
     end
 end
 
+-- تنظيف كل الربطات التابعة لواجهة معينة (عند حذف النافذة)
+local function unbindTree(root)
+    for i = #bindings, 1, -1 do
+        local inst = bindings[i].inst
+        if inst == root or inst:IsDescendantOf(root) then table.remove(bindings, i) end
+    end
+    for i = #hooks, 1, -1 do
+        local inst = hooks[i].inst
+        if inst == root or inst:IsDescendantOf(root) then table.remove(hooks, i) end
+    end
+end
+
 local function setTheme(t)
     local src
     if type(t) == "string" then
@@ -113,7 +136,7 @@ local function setTheme(t)
 end
 
 --==================================================================--
--- Helpers
+-- [4] دوال مساعدة
 --==================================================================--
 local function tween(o, time_, props, style, dir)
     pcall(function()
@@ -121,15 +144,58 @@ local function tween(o, time_, props, style, dir)
     end)
 end
 
+local function isAscii(s)
+    return not tostring(s):find("[\128-\255]")
+end
+
+local function firstChar(s)
+    s = tostring(s or ""):gsub("^%s+", "")
+    local ok, ch = pcall(function()
+        for _, cp in utf8.codes(s) do
+            return utf8.char(cp)
+        end
+    end)
+    if ok and ch then return ch end
+    return "•"
+end
+
+local function fmtNum(v)
+    if v == math.floor(v) then return tostring(math.floor(v)) end
+    return tostring(v)
+end
+
+-- الخط ما يدعم العربي بشكل ممتاز، فنكبّر الحجم نقطتين تلقائياً لما النص عربي
+local function fitArabic(lbl)
+    local base = lbl.TextSize
+    local function needsBig()
+        if not isAscii(lbl.Text) then return true end
+        if lbl:IsA("TextBox") and not isAscii(lbl.PlaceholderText) then return true end
+        return false
+    end
+    local function upd()
+        local want = needsBig() and (base + 2) or base
+        if lbl.TextSize ~= want then lbl.TextSize = want end
+    end
+    upd()
+    lbl:GetPropertyChangedSignal("Text"):Connect(upd)
+end
+
+-- إنشاء عنصر: NoFit = true يمنع تكبير الخط التلقائي
 local function mk(class, props, parent)
     local o = Instance.new(class)
+    local nofit = props.NoFit
+    props.NoFit = nil
     for k, v in pairs(props) do
         o[k] = v
     end
     o.Parent = parent
+    if not nofit and (class == "TextLabel" or class == "TextButton" or class == "TextBox") then
+        fitArabic(o)
+    end
     return o
 end
 
+-- إنشاء عنصر مع ربط ألوانه بالثيم
 local function new(class, props, parent, binds)
     local o = mk(class, props, parent)
     if binds then
@@ -177,24 +243,19 @@ local function mountGui(gui)
     end
 end
 
-local function firstChar(s)
-    s = tostring(s or ""):gsub("^%s+", "")
-    local ok, ch = pcall(function()
-        for _, cp in utf8.codes(s) do
-            return utf8.char(cp)
-        end
-    end)
-    if ok and ch then return ch end
-    return "•"
-end
-
-local function isAscii(s)
-    return not tostring(s):find("[\128-\255]")
-end
-
-local function fmtNum(v)
-    if v == math.floor(v) then return tostring(math.floor(v)) end
-    return tostring(v)
+-- يمنع العنصر من الخروج بالكامل برا الشاشة
+local function clampToScreen(target)
+    local vp = viewport()
+    local pos, size = target.AbsolutePosition, target.AbsoluteSize
+    local minVisible = 60
+    local dx, dy = 0, 0
+    if pos.X + size.X < minVisible then dx = minVisible - (pos.X + size.X) end
+    if pos.X > vp.X - minVisible then dx = (vp.X - minVisible) - pos.X end
+    if pos.Y < 0 then dy = -pos.Y end
+    if pos.Y > vp.Y - 40 then dy = (vp.Y - 40) - pos.Y end
+    if dx ~= 0 or dy ~= 0 then
+        target.Position = target.Position + UDim2.fromOffset(dx, dy)
+    end
 end
 
 local function safeCall(name, fn, ...)
@@ -204,11 +265,12 @@ local function safeCall(name, fn, ...)
         local ok, err = pcall(fn, table.unpack(args, 1, args.n))
         if not ok then
             warn("[AppleUI] " .. tostring(name) .. " callback error: " .. tostring(err))
-            Library:Notify({ Title = "Callback Error", Content = tostring(err):sub(1, 180), Duration = 5 })
+            Library:Notify({ Title = "Callback Error", Content = tostring(err):sub(1, 180), Duration = 5, Type = "Error" })
         end
     end)
 end
 
+-- سحب العناصر (يدعم الماوس واللمس) + حدود الشاشة
 local function makeDraggable(handle, target, conns, onClick, onEnd)
     local dragging, moved = false, false
     local startPos, startMouse
@@ -225,6 +287,7 @@ local function makeDraggable(handle, target, conns, onClick, onEnd)
                     if dragging then
                         dragging = false
                         if moved then
+                            clampToScreen(target)
                             if onEnd then onEnd() end
                         elseif onClick then
                             onClick()
@@ -240,13 +303,14 @@ local function makeDraggable(handle, target, conns, onClick, onEnd)
             if d.Magnitude > 5 then moved = true end
             if moved then
                 target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+                clampToScreen(target)
             end
         end
     end)
 end
 
--- horizontal drag bar: calls onFrac(0..1) while the user drags over `hit`
-local function dragBar(hit, page, onFrac)
+-- شريط سحب أفقي: يستدعي onFrac(0..1) أثناء السحب، و onState(true/false) عند البداية والنهاية
+local function dragBar(hit, page, onFrac, onState)
     local dragging = false
     local function update(x)
         local size = hit.AbsoluteSize.X
@@ -254,13 +318,16 @@ local function dragBar(hit, page, onFrac)
         onFrac(math.clamp((x - hit.AbsolutePosition.X) / size, 0, 1))
     end
     local function stop()
+        if not dragging then return end
         dragging = false
         if page then pcall(function() page.ScrollingEnabled = true end) end
+        if onState then onState(false) end
     end
     hit.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
             if page then pcall(function() page.ScrollingEnabled = false end) end
+            if onState then onState(true) end
             update(input.Position.X)
             local conn
             conn = input.Changed:Connect(function()
@@ -282,8 +349,44 @@ local function dragBar(hit, page, onFrac)
     end)
 end
 
+-- سهم صغير (⌄) مرسوم بأشكال، لأن الخط ما يدعم رموز مثل ▾
+local function makeChevron(parent, position)
+    local c = mk("Frame", {
+        Size = UDim2.fromOffset(14, 10), Position = position, BackgroundTransparency = 1,
+    }, parent)
+    local l = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(8, 2), Position = UDim2.fromScale(0.3, 0.4),
+        Rotation = 45, BorderSizePixel = 0,
+    }, c, { BackgroundColor3 = "sub" })
+    corner(l, 1)
+    local r = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(8, 2), Position = UDim2.fromScale(0.7, 0.4),
+        Rotation = -45, BorderSizePixel = 0,
+    }, c, { BackgroundColor3 = "sub" })
+    corner(r, 1)
+    return c
+end
+
+-- علامة صح (✓) مرسومة بأشكال
+local function makeCheck(parent, position)
+    local c = mk("Frame", {
+        AnchorPoint = Vector2.new(1, 0.5), Size = UDim2.fromOffset(15, 11), Position = position, BackgroundTransparency = 1,
+    }, parent)
+    local a = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(6, 2), Position = UDim2.fromScale(3 / 15, 8 / 11),
+        Rotation = 45, BorderSizePixel = 0,
+    }, c, { BackgroundColor3 = "accent" })
+    corner(a, 1)
+    local b = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(13, 2), Position = UDim2.fromScale(9.5 / 15, 5.5 / 11),
+        Rotation = -45, BorderSizePixel = 0,
+    }, c, { BackgroundColor3 = "accent" })
+    corner(b, 1)
+    return c
+end
+
 --==================================================================--
--- Configuration saving
+-- [5] حفظ الإعدادات
 --==================================================================--
 local Config = { enabled = false, path = nil, pending = false, loading = false }
 
@@ -302,6 +405,7 @@ local function serialize(obj)
     return nil
 end
 
+-- حفظ مؤجل (يجمع التغييرات المتقاربة بحفظة وحدة)
 local function cfgSave()
     if not Config.enabled or not Config.path or type(writefile) ~= "function" then return end
     if Config.pending or Config.loading then return end
@@ -350,8 +454,20 @@ function Library:LoadConfiguration()
     Config.loading = false
 end
 
+-- حذف ملف الإعدادات المحفوظ (يرجع كل شي للقيم الافتراضية بالتشغيل الجاي)
+function Library:ResetConfiguration()
+    if not Config.path then return false end
+    if type(isfile) == "function" and type(delfile) == "function" then
+        local ok = pcall(function()
+            if isfile(Config.path) then delfile(Config.path) end
+        end)
+        return ok
+    end
+    return false
+end
+
 --==================================================================--
--- Notifications
+-- [6] الإشعارات
 --==================================================================--
 local notifGui, notifHolder
 local notifCounter = 0
@@ -374,30 +490,50 @@ local function ensureNotif()
     }, notifHolder)
 end
 
+-- Type: "Success" | "Error" | "Warning" | "Info" (اختياري، يضيف نقطة ملونة)
 function Library:Notify(data)
     if type(data) ~= "table" then data = { Title = tostring(data), Content = "" } end
     ensureNotif()
     notifCounter = notifCounter + 1
+
+    local kind = data.Type
+    local dotColor = (kind == "Success" and GREEN) or (kind == "Error" and RED)
+        or (kind == "Warning" and YELLOW) or (kind == "Info" and Theme.accent) or nil
+
     local card = new("CanvasGroup", {
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BorderSizePixel = 0,
         GroupTransparency = 1, LayoutOrder = notifCounter,
     }, notifHolder, { BackgroundColor3 = "card" })
     corner(card, 16)
     stroke(card, 1, 0.3)
-    pad(card, 14, 10, 14, 10)
-    mk("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, card)
+
+    local content = mk("Frame", {
+        Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+    }, card)
+    pad(content, dotColor and 32 or 14, 10, 14, 10)
+    mk("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, content)
+
+    if dotColor then
+        local dot = mk("Frame", {
+            Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(14, 17),
+            BackgroundColor3 = dotColor, BorderSizePixel = 0,
+        }, card)
+        corner(dot, 4)
+    end
+
     new("TextLabel", {
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
         Text = tostring(data.Title or ""), Font = Enum.Font.GothamBold, TextSize = 14, TextWrapped = true,
         TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 1,
-    }, card, { TextColor3 = "text" })
+    }, content, { TextColor3 = "text" })
     if data.Content and tostring(data.Content) ~= "" then
         new("TextLabel", {
             Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
             Text = tostring(data.Content), Font = Enum.Font.Gotham, TextSize = 12, TextWrapped = true,
             TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 2,
-        }, card, { TextColor3 = "sub" })
+        }, content, { TextColor3 = "sub" })
     end
+
     local closed = false
     local function close()
         if closed then return end
@@ -415,7 +551,7 @@ function Library:Notify(data)
 end
 
 --==================================================================--
--- Splash
+-- [7] شاشة التحميل
 --==================================================================--
 local function showSplash(cfg)
     local g = mk("ScreenGui", {
@@ -455,13 +591,14 @@ local function showSplash(cfg)
 end
 
 --==================================================================--
--- Window
+-- [8] النافذة الرئيسية
 --==================================================================--
 function Library:CreateWindow(cfg)
     cfg = type(cfg) == "table" and cfg or {}
 
     if cfg.Theme ~= nil then setTheme(cfg.Theme) end
 
+    -- إعدادات الحفظ
     local cs = cfg.ConfigurationSaving
     if type(cs) == "table" and cs.Enabled then
         Config.enabled = true
@@ -498,15 +635,21 @@ function Library:CreateWindow(cfg)
     mountGui(gui)
     Window.Gui = gui
 
+    -- الإطار الرئيسي (نقطة الارتكاز أعلى الوسط، حتى الطي والتكبير يبقون مرتبين)
     local frame = new("Frame", {
-        Name = "Window", Size = UDim2.fromOffset(W, H),
-        Position = UDim2.new(0.5, -math.floor(W / 2), 0.5, -math.floor(H / 2)),
+        Name = "Window", AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.fromOffset(W, H),
+        Position = UDim2.new(0.5, 0, 0.5, -math.floor(H / 2)),
         BackgroundTransparency = 0.03, BorderSizePixel = 0, Active = true,
     }, gui, { BackgroundColor3 = "side" })
     corner(frame, 16)
     stroke(frame, 1, 0.2)
+    -- تدرج خفيف يعطي عمق للنافذة
+    mk("UIGradient", {
+        Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(232, 232, 232)), Rotation = 90,
+    }, frame)
+    local uiScale = mk("UIScale", { Scale = 1 }, frame)
 
-    -- top bar ------------------------------------------------------
+    -- الشريط العلوي ------------------------------------------------
     local top = mk("Frame", { Name = "Top", Size = UDim2.new(1, 0, 0, TOPH), BackgroundTransparency = 1, Active = true }, frame)
     new("TextLabel", {
         Position = UDim2.new(0, 96, 0, 0), Size = UDim2.new(1, -192, 1, 0), BackgroundTransparency = 1,
@@ -518,9 +661,14 @@ function Library:CreateWindow(cfg)
         visible = v
         frame.Visible = v
         if Window.Launcher then Window.Launcher.Visible = not v end
+        if v then
+            uiScale.Scale = 0.94
+            tween(uiScale, 0.22, { Scale = 1 }, Enum.EasingStyle.Back)
+        end
     end
     Window.SetVisibility = function(_, v) setVisible(v and true or false) end
 
+    -- أزرار الإشارة الثلاثة (إغلاق / طي / تكبير)
     local function light(x, color, cb)
         local hit = mk("TextButton", {
             Text = "", BackgroundTransparency = 1, Size = UDim2.fromOffset(24, 24),
@@ -534,14 +682,13 @@ function Library:CreateWindow(cfg)
         hit.Activated:Connect(cb)
     end
 
-    -- body ---------------------------------------------------------
+    -- الجسم -------------------------------------------------------
     local body = mk("Frame", {
         Name = "Body", Position = UDim2.fromOffset(0, TOPH), Size = UDim2.new(1, 0, 1, -TOPH), BackgroundTransparency = 1,
     }, frame)
 
     local function applySize()
-        local ww, hh = curW, curH
-        frame.Size = collapsed and UDim2.fromOffset(ww, TOPH) or UDim2.fromOffset(ww, hh)
+        frame.Size = collapsed and UDim2.fromOffset(curW, TOPH) or UDim2.fromOffset(curW, curH)
         body.Visible = not collapsed
     end
 
@@ -555,16 +702,16 @@ function Library:CreateWindow(cfg)
         if maxed then
             local v = viewport()
             curW, curH = math.max(300, math.floor(v.X * 0.98)), math.max(240, math.floor(v.Y * 0.95))
-            frame.Position = UDim2.new(0.5, -math.floor(curW / 2), 0.5, -math.floor(curH / 2))
         else
             curW, curH = W, H
         end
         collapsed = false
+        frame.Position = UDim2.new(0.5, 0, 0.5, -math.floor(curH / 2))
         applySize()
     end)
     makeDraggable(top, frame, conns)
 
-    -- sidebar ------------------------------------------------------
+    -- القائمة الجانبية ----------------------------------------------
     local sidebar = new("ScrollingFrame", {
         Name = "Sidebar", Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0, SB, 1, -8),
         BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0,
@@ -579,13 +726,14 @@ function Library:CreateWindow(cfg)
     }, body, { BackgroundColor3 = "bg" })
     corner(panel, 12)
 
-    -- sheets (popups inside the window) ----------------------------
+    -- النوافذ المنبثقة داخل النافذة الرئيسية --------------------------
     local function openSheet(title)
         local ov = mk("TextButton", {
             Name = "Overlay", Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.new(0, 0, 0),
-            BackgroundTransparency = 0.5, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 50,
+            BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 50,
         }, frame)
         corner(ov, 16)
+        tween(ov, 0.2, { BackgroundTransparency = 0.5 })
         ov.Activated:Connect(function() ov:Destroy() end)
         local cw = math.min(340, frame.AbsoluteSize.X - 30)
         local card = new("Frame", {
@@ -600,20 +748,22 @@ function Library:CreateWindow(cfg)
             Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
             HorizontalAlignment = Enum.HorizontalAlignment.Center,
         }, card)
+        local sc = mk("UIScale", { Scale = 0.9 }, card)
+        tween(sc, 0.2, { Scale = 1 }, Enum.EasingStyle.Back)
         new("TextLabel", {
-            Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Text = tostring(title or ""),
+            Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Text = tostring(title or ""),
             Font = Enum.Font.GothamBold, TextSize = 15, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = 1,
         }, card, { TextColor3 = "text" })
         return ov, card
     end
 
-    -- tabs ---------------------------------------------------------
+    -- التبويبات ----------------------------------------------------
     local function refreshTabs()
         for _, tb in ipairs(Window.Tabs) do
             local on = (tb == Window.Selected)
             tb._page.Visible = on
             tb._btn.BackgroundColor3 = Theme.accent
-            tb._btn.BackgroundTransparency = on and 0.8 or 1
+            tb._btn.BackgroundTransparency = on and 0.82 or 1
             if tb._nameLbl then
                 tb._nameLbl.TextColor3 = on and Theme.accent or Theme.text
             end
@@ -622,8 +772,14 @@ function Library:CreateWindow(cfg)
     onTheme(frame, refreshTabs)
 
     local function selectTab(tb)
+        local changed = (Window.Selected ~= tb)
         Window.Selected = tb
         refreshTabs()
+        if changed and tb._page then
+            -- حركة انزلاق خفيفة عند تبديل التبويب
+            tb._page.Position = UDim2.fromOffset(0, 12)
+            tween(tb._page, 0.22, { Position = UDim2.fromOffset(0, 0) })
+        end
     end
 
     function Window:CreateTab(name, icon)
@@ -636,25 +792,52 @@ function Library:CreateWindow(cfg)
             BackgroundColor3 = Theme.accent, BackgroundTransparency = 1, BorderSizePixel = 0, LayoutOrder = idx,
         }, sidebar)
         corner(btn, 10)
+
         local badge = mk("Frame", {
             Size = UDim2.fromOffset(26, 26),
             Position = compact and UDim2.new(0.5, -13, 0, 7) or UDim2.fromOffset(8, 7),
             BackgroundColor3 = BADGES[((idx - 1) % #BADGES) + 1], BorderSizePixel = 0, Active = false,
         }, btn)
         corner(badge, 7)
-        local glyph = (type(icon) == "string" and icon ~= "" and not isAscii(icon)) and firstChar(icon) or firstChar(name)
+        mk("UIGradient", {
+            Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(190, 190, 190)), Rotation = 90,
+        }, badge)
+
+        -- اختيار الأيقونة: أيقونة المستخدم > أول حرف إنجليزي > أيقونة افتراضية
+        local glyph
+        if type(icon) == "string" and icon ~= "" and not isAscii(icon) then
+            glyph = ((utf8.len(icon) or 0) <= 2) and icon or firstChar(icon)
+        elseif isAscii(name) then
+            glyph = string.upper(firstChar(name))
+        else
+            glyph = DEFAULT_ICONS[((idx - 1) % #DEFAULT_ICONS) + 1]
+        end
         mk("TextLabel", {
             Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = glyph, Font = Enum.Font.GothamBold,
-            TextSize = 14, TextColor3 = WHITE,
+            TextSize = 15, TextColor3 = WHITE, NoFit = true,
         }, badge)
+
         if not compact then
             Tab._nameLbl = mk("TextLabel", {
                 Position = UDim2.fromOffset(42, 0), Size = UDim2.new(1, -48, 1, 0), BackgroundTransparency = 1,
-                Text = name, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = Theme.text,
+                Text = name, Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = Theme.text,
                 TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
             }, btn)
         end
         Tab._btn = btn
+
+        -- تأثير عند مرور الماوس
+        btn.MouseEnter:Connect(function()
+            if Window.Selected ~= Tab then
+                btn.BackgroundColor3 = Theme.accent
+                tween(btn, 0.12, { BackgroundTransparency = 0.92 })
+            end
+        end)
+        btn.MouseLeave:Connect(function()
+            if Window.Selected ~= Tab then
+                tween(btn, 0.12, { BackgroundTransparency = 1 })
+            end
+        end)
 
         local page = new("ScrollingFrame", {
             Name = name, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
@@ -680,7 +863,7 @@ function Library:CreateWindow(cfg)
         function Tab:Select() selectTab(Tab) end
 
         ----------------------------------------------------------------
-        -- layout helpers
+        -- دوال مساعدة للتخطيط
         ----------------------------------------------------------------
         local function nextOrder()
             Tab._order = Tab._order + 1
@@ -732,7 +915,7 @@ function Library:CreateWindow(cfg)
         end
 
         ----------------------------------------------------------------
-        -- Section / Divider
+        -- عنوان قسم / فاصل
         ----------------------------------------------------------------
         function Tab:CreateSection(sectionName)
             Tab._group = nil
@@ -757,7 +940,7 @@ function Library:CreateWindow(cfg)
         end
 
         ----------------------------------------------------------------
-        -- Label / Paragraph
+        -- نص / فقرة
         ----------------------------------------------------------------
         function Tab:CreateLabel(text, _, color)
             if type(text) == "table" then
@@ -813,11 +996,11 @@ function Library:CreateWindow(cfg)
         end
 
         ----------------------------------------------------------------
-        -- Button
+        -- زر
         ----------------------------------------------------------------
         function Tab:CreateButton(s)
             if type(s) ~= "table" then s = { Name = tostring(s) } end
-            local row = newRow(44)
+            local row = newRow(46)
             local b = new("TextButton", {
                 Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = tostring(s.Name or "Button"),
                 Font = Enum.Font.GothamMedium, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
@@ -842,29 +1025,30 @@ function Library:CreateWindow(cfg)
         end
 
         ----------------------------------------------------------------
-        -- Toggle
+        -- مفتاح تبديل (الصف كله قابل للضغط)
         ----------------------------------------------------------------
         function Tab:CreateToggle(s)
             s = type(s) == "table" and s or {}
-            local row = newRow(44)
+            local row = newRow(46)
             rowLabel(row, s.Name or "Toggle", 0.7)
             local obj = { Type = "Toggle", CurrentValue = (s.CurrentValue == true) }
-            local sw = mk("TextButton", {
-                Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(46, 26),
-                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), BorderSizePixel = 0,
+            local sw = mk("Frame", {
+                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0),
+                Size = UDim2.fromOffset(50, 30), BorderSizePixel = 0,
             }, row)
-            corner(sw, 13)
+            corner(sw, 15)
             local knob = mk("Frame", {
-                Size = UDim2.fromOffset(22, 22), BackgroundColor3 = WHITE, BorderSizePixel = 0,
+                Size = UDim2.fromOffset(26, 26), BackgroundColor3 = WHITE, BorderSizePixel = 0,
             }, sw)
-            corner(knob, 11)
+            corner(knob, 13)
+            mk("UIStroke", { Color = Color3.new(0, 0, 0), Transparency = 0.88, Thickness = 1 }, knob)
             local function render(animate)
                 local on = obj.CurrentValue
                 local col = on and GREEN or Theme.field
                 local pos = on and UDim2.fromOffset(22, 2) or UDim2.fromOffset(2, 2)
                 if animate then
-                    tween(sw, 0.15, { BackgroundColor3 = col })
-                    tween(knob, 0.15, { Position = pos })
+                    tween(sw, 0.18, { BackgroundColor3 = col })
+                    tween(knob, 0.18, { Position = pos }, Enum.EasingStyle.Back)
                 else
                     sw.BackgroundColor3 = col
                     knob.Position = pos
@@ -878,7 +1062,10 @@ function Library:CreateWindow(cfg)
                 safeCall("Toggle", s.Callback, obj.CurrentValue)
                 cfgSave()
             end
-            sw.Activated:Connect(function() apply(not obj.CurrentValue) end)
+            local hit = mk("TextButton", {
+                Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, ZIndex = 2,
+            }, row)
+            hit.Activated:Connect(function() apply(not obj.CurrentValue) end)
             function obj:Set(v) apply(v) end
             function obj:Destroy() row:Destroy() end
             register(obj, s)
@@ -886,7 +1073,7 @@ function Library:CreateWindow(cfg)
         end
 
         ----------------------------------------------------------------
-        -- Slider
+        -- سلايدر
         ----------------------------------------------------------------
         function Tab:CreateSlider(s)
             s = type(s) == "table" and s or {}
@@ -897,7 +1084,7 @@ function Library:CreateWindow(cfg)
             if inc <= 0 then inc = 1 end
             local suffix = s.Suffix and (" " .. tostring(s.Suffix)) or ""
 
-            local row = newRow(58)
+            local row = newRow(60)
             new("TextLabel", {
                 Position = UDim2.fromOffset(14, 8), Size = UDim2.new(0.6, -14, 0, 20), BackgroundTransparency = 1,
                 Text = tostring(s.Name or "Slider"), Font = Enum.Font.GothamMedium, TextSize = 13,
@@ -905,11 +1092,11 @@ function Library:CreateWindow(cfg)
             }, row, { TextColor3 = "text" })
             local valLbl = new("TextLabel", {
                 AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 8), Size = UDim2.new(0.4, -14, 0, 20),
-                BackgroundTransparency = 1, Text = "", Font = Enum.Font.Gotham, TextSize = 12,
+                BackgroundTransparency = 1, Text = "", Font = Enum.Font.GothamMedium, TextSize = 12,
                 TextXAlignment = Enum.TextXAlignment.Right,
             }, row, { TextColor3 = "sub" })
             local hit = mk("Frame", {
-                Position = UDim2.fromOffset(14, 32), Size = UDim2.new(1, -28, 0, 20), BackgroundTransparency = 1,
+                Position = UDim2.fromOffset(14, 32), Size = UDim2.new(1, -28, 0, 24), BackgroundTransparency = 1,
             }, row)
             local trackF = new("Frame", {
                 Position = UDim2.new(0, 0, 0.5, -3), Size = UDim2.new(1, 0, 0, 6), BorderSizePixel = 0,
@@ -918,10 +1105,10 @@ function Library:CreateWindow(cfg)
             local fill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BorderSizePixel = 0 }, trackF, { BackgroundColor3 = "accent" })
             corner(fill, 3)
             local knob = mk("Frame", {
-                AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(20, 20),
+                AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(22, 22),
                 Position = UDim2.new(0, 0, 0.5, 0), BackgroundColor3 = WHITE, BorderSizePixel = 0,
             }, hit)
-            corner(knob, 10)
+            corner(knob, 13)
             mk("UIStroke", { Color = Color3.new(0, 0, 0), Transparency = 0.8, Thickness = 1 }, knob)
 
             local obj = { Type = "Slider", CurrentValue = min }
@@ -949,7 +1136,10 @@ function Library:CreateWindow(cfg)
             end
             obj.CurrentValue = snap(tonumber(s.CurrentValue) or min)
             render()
-            dragBar(hit, page, function(frac) apply(min + (max - min) * frac, true) end)
+            dragBar(hit, page, function(frac) apply(min + (max - min) * frac, true) end, function(active)
+                -- الزر يكبر أثناء السحب
+                tween(knob, 0.12, { Size = active and UDim2.fromOffset(27, 27) or UDim2.fromOffset(22, 22) })
+            end)
             function obj:Set(v)
                 v = snap(tonumber(v) or min)
                 obj.CurrentValue = v
@@ -963,17 +1153,22 @@ function Library:CreateWindow(cfg)
         end
 
         ----------------------------------------------------------------
-        -- Input
+        -- مربع كتابة
         ----------------------------------------------------------------
         function Tab:CreateInput(s)
             s = type(s) == "table" and s or {}
-            local row = newRow(44)
+            local row = newRow(46)
             rowLabel(row, s.Name or "Input", 0.5)
             local box = new("Frame", {
                 AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
-                Size = UDim2.new(0.45, -6, 0, 30), BorderSizePixel = 0,
+                Size = UDim2.new(0.45, -6, 0, 32), BorderSizePixel = 0,
             }, row, { BackgroundColor3 = "field" })
             corner(box, 8)
+            -- إطار يظهر عند التركيز على الحقل
+            local focusStroke = mk("UIStroke", {
+                Thickness = 1.5, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+            }, box)
+            bind(focusStroke, "Color", "accent")
             local tb = new("TextBox", {
                 Size = UDim2.new(1, -16, 1, 0), Position = UDim2.fromOffset(8, 0), BackgroundTransparency = 1,
                 Text = tostring(s.CurrentValue or ""), PlaceholderText = tostring(s.PlaceholderText or ""),
@@ -981,7 +1176,9 @@ function Library:CreateWindow(cfg)
                 ClearTextOnFocus = false, ClipsDescendants = true,
             }, box, { TextColor3 = "text", PlaceholderColor3 = "sub" })
             local obj = { Type = "Input", CurrentValue = tb.Text }
+            tb.Focused:Connect(function() tween(focusStroke, 0.15, { Transparency = 0 }) end)
             tb.FocusLost:Connect(function()
+                tween(focusStroke, 0.15, { Transparency = 1 })
                 obj.CurrentValue = tb.Text
                 safeCall("Input", s.Callback, tb.Text)
                 if s.RemoveTextAfterFocusLost then tb.Text = "" end
@@ -999,11 +1196,11 @@ function Library:CreateWindow(cfg)
         end
 
         ----------------------------------------------------------------
-        -- Dropdown
+        -- قائمة منسدلة
         ----------------------------------------------------------------
         function Tab:CreateDropdown(s)
             s = type(s) == "table" and s or {}
-            local row = newRow(44)
+            local row = newRow(46)
             rowLabel(row, s.Name or "Dropdown", 0.5)
             local multi = s.MultipleOptions == true
             local obj = { Type = "Dropdown", Name = tostring(s.Name or "Dropdown"), Options = {}, CurrentOption = {} }
@@ -1020,12 +1217,10 @@ function Library:CreateWindow(cfg)
             end
             if not multi and #obj.CurrentOption > 1 then obj.CurrentOption = { obj.CurrentOption[1] } end
 
-            new("TextLabel", {
-                Position = UDim2.new(1, -28, 0, 0), Size = UDim2.fromOffset(14, 44), BackgroundTransparency = 1,
-                Text = "▾", Font = Enum.Font.GothamBold, TextSize = 14,
-            }, row, { TextColor3 = "sub" })
+            -- السهم مرسوم بأشكال (بدل الرمز ▾ اللي كان يطلع مربع)
+            makeChevron(row, UDim2.new(1, -28, 0.5, -5))
             local valLbl = new("TextLabel", {
-                AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -32, 0, 0), Size = UDim2.new(0.45, -4, 1, 0),
+                AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -36, 0, 0), Size = UDim2.new(0.45, -4, 1, 0),
                 BackgroundTransparency = 1, Text = "", Font = Enum.Font.Gotham, TextSize = 12,
                 TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd,
             }, row, { TextColor3 = "sub" })
@@ -1065,7 +1260,6 @@ function Library:CreateWindow(cfg)
                         Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, Text = "—", Font = Enum.Font.Gotham, TextSize = 13,
                     }, sf, { TextColor3 = "sub" })
                 end
-                local checks = {}
                 for i, o in ipairs(obj.Options) do
                     local b = new("TextButton", {
                         Size = UDim2.new(1, 0, 0, 36), Text = "", AutoButtonColor = false, BorderSizePixel = 0, LayoutOrder = i,
@@ -1076,12 +1270,8 @@ function Library:CreateWindow(cfg)
                         Text = o, Font = Enum.Font.GothamMedium, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
                         TextTruncate = Enum.TextTruncate.AtEnd,
                     }, b, { TextColor3 = "text" })
-                    local ck = new("TextLabel", {
-                        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(20, 20),
-                        BackgroundTransparency = 1, Text = "✓", Font = Enum.Font.GothamBold, TextSize = 15,
-                        Visible = isSelected(o),
-                    }, b, { TextColor3 = "accent" })
-                    checks[o] = ck
+                    local ck = makeCheck(b, UDim2.new(1, -12, 0.5, 0))
+                    ck.Visible = isSelected(o)
                     b.Activated:Connect(function()
                         if multi then
                             local found = false
@@ -1149,18 +1339,18 @@ function Library:CreateWindow(cfg)
         end
 
         ----------------------------------------------------------------
-        -- Keybind
+        -- زر كيبورد مخصص
         ----------------------------------------------------------------
         function Tab:CreateKeybind(s)
             s = type(s) == "table" and s or {}
-            local row = newRow(44)
+            local row = newRow(46)
             rowLabel(row, s.Name or "Keybind", 0.6)
             local key = s.CurrentKeybind
             if typeof(key) == "EnumItem" then key = key.Name end
             local obj = { Type = "Keybind", CurrentKeybind = tostring(key or "None") }
             local btn = new("TextButton", {
-                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(78, 28),
-                Text = obj.CurrentKeybind, Font = Enum.Font.Gotham, TextSize = 12, AutoButtonColor = false, BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(78, 30),
+                Text = obj.CurrentKeybind, Font = Enum.Font.GothamMedium, TextSize = 12, AutoButtonColor = false, BorderSizePixel = 0,
             }, row, { BackgroundColor3 = "field", TextColor3 = "text" })
             corner(btn, 8)
             local listening, holding = false, false
@@ -1208,15 +1398,15 @@ function Library:CreateWindow(cfg)
         end
 
         ----------------------------------------------------------------
-        -- ColorPicker
+        -- منتقي الألوان
         ----------------------------------------------------------------
         function Tab:CreateColorPicker(s)
             s = type(s) == "table" and s or {}
-            local row = newRow(44)
+            local row = newRow(46)
             rowLabel(row, s.Name or "Color", 0.6)
             local obj = { Type = "ColorPicker", CurrentValue = (typeof(s.Color) == "Color3" and s.Color) or Color3.fromRGB(255, 255, 255) }
             local sw = mk("TextButton", {
-                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(36, 22),
+                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(40, 24),
                 Text = "", AutoButtonColor = false, BackgroundColor3 = obj.CurrentValue, BorderSizePixel = 0,
             }, row)
             corner(sw, 7)
@@ -1235,9 +1425,14 @@ function Library:CreateWindow(cfg)
                 local ov, card = openSheet(tostring(s.Name or "Color"))
                 local h, sat, val = obj.CurrentValue:ToHSV()
                 local preview = mk("Frame", {
-                    Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = obj.CurrentValue, BorderSizePixel = 0, LayoutOrder = 2,
+                    Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = obj.CurrentValue, BorderSizePixel = 0, LayoutOrder = 2,
                 }, card)
                 corner(preview, 10)
+                -- كود اللون (Hex) داخل المعاينة
+                local hexLbl = mk("TextLabel", {
+                    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", Font = Enum.Font.GothamBold,
+                    TextSize = 13, TextColor3 = WHITE, NoFit = true,
+                }, preview)
 
                 local function makeBar(order)
                     local hitF = mk("Frame", {
@@ -1268,6 +1463,10 @@ function Library:CreateWindow(cfg)
                 local function refresh(fire)
                     local c = Color3.fromHSV(h, sat, val)
                     preview.BackgroundColor3 = c
+                    hexLbl.Text = string.format("#%02X%02X%02X",
+                        math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+                    local lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B
+                    hexLbl.TextColor3 = lum > 0.6 and Color3.new(0, 0, 0) or WHITE
                     gS.Color = ColorSequence.new(Color3.fromHSV(h, 0, 1), Color3.fromHSV(h, 1, 1))
                     gV.Color = ColorSequence.new(Color3.new(0, 0, 0), Color3.fromHSV(h, sat, 1))
                     kH.Position = UDim2.new(h, 0, 0.5, 0)
@@ -1299,19 +1498,22 @@ function Library:CreateWindow(cfg)
         return Tab
     end
 
-    -- launcher pill (shown only while the window is hidden) ---------
+    -- الزر العائم (يظهر فقط لما تكون النافذة مخفية) -------------------
     local launcher = new("TextButton", {
         Name = "Launcher", Text = tostring(cfg.ShowText or "Menu"), Font = Enum.Font.GothamBold, TextSize = 13,
         TextColor3 = WHITE, AutoButtonColor = false, BorderSizePixel = 0, AutomaticSize = Enum.AutomaticSize.X,
-        Size = UDim2.fromOffset(0, 34), Position = UDim2.new(0, 10, 0.5, -17), Visible = false,
+        Size = UDim2.fromOffset(0, 36), Position = UDim2.new(0, 10, 0.5, -18), Visible = false,
     }, gui, { BackgroundColor3 = "accent" })
-    corner(launcher, 17)
-    pad(launcher, 16, 0, 16, 0)
+    corner(launcher, 18)
+    pad(launcher, 18, 0, 18, 0)
     stroke(launcher, 1, 0.6)
+    mk("UIGradient", {
+        Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(200, 200, 200)), Rotation = 90,
+    }, launcher)
     makeDraggable(launcher, launcher, conns, function() setVisible(true) end)
     Window.Launcher = launcher
 
-    -- toggle keybind ------------------------------------------------
+    -- زر كيبورد لإخفاء/إظهار النافذة -----------------------------------
     local tk = cfg.ToggleUIKeybind
     if tk ~= nil then
         local code
@@ -1333,6 +1535,7 @@ function Library:CreateWindow(cfg)
     function Window:ModifyTheme(t) setTheme(t) end
     function Window:Destroy()
         for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        unbindTree(gui)
         pcall(function() gui:Destroy() end)
         for i, w in ipairs(windows) do
             if w == Window then
@@ -1343,11 +1546,12 @@ function Library:CreateWindow(cfg)
     end
 
     windows[#windows + 1] = Window
+    setVisible(true) -- حركة الظهور الأولى
     return Window
 end
 
 --==================================================================--
--- Library level API
+-- [9] دوال المكتبة العامة
 --==================================================================--
 function Library:SetVisibility(v)
     for _, w in ipairs(windows) do w:SetVisibility(v) end
